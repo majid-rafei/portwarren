@@ -90,7 +90,8 @@ def start(app, tmp_path):
 
 def test_logs_in_and_forwards(tmp_path, port, echo, saved, start, wait):
     saved(PASSWORD)
-    forward = Forward(listen_port=free_port(), dest_port=echo.port)
+    # Not "localhost": Windows tries ::1 first, and the echo server is IPv4 only.
+    forward = Forward(listen_port=free_port(), dest_host="127.0.0.1", dest_port=echo.port)
     session = start(connection(tmp_path, port, forwards=[forward]))
     wait(lambda: session.forward_status(forward)[0] == "listening", 30)
     wait(lambda: ask(forward.listen_port) == b"hello")
