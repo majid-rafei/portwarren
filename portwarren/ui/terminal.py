@@ -6,12 +6,12 @@ import re
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import (QMessageBox, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QMessageBox, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
 from .. import passwords, platform_, sshconf
 from . import theme
@@ -186,31 +186,48 @@ class TerminalTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(0)
-        bar = QWidget()
-        flow = theme.FlowLayout(bar)
-        flow.addWidget(theme.button("+ New shell", "primary", self.new_shell))
-        self.copy_button = theme.button("Copy", on_click=self._copy, tip="Copy selection (Ctrl+Shift+C)")
-        self.paste_button = theme.button("Paste", on_click=self._paste, tip="Paste (Ctrl+Shift+V)")
-        flow.addWidget(self.copy_button)
-        flow.addWidget(self.paste_button)
-        flow.addWidget(theme.button("Open in system terminal", on_click=self._external))
-        layout.addWidget(bar)
-        layout.addSpacing(8)
-        self.tabs = QTabBar(tabsClosable=True, expanding=False, usesScrollButtons=True)
+        self.tabs = QTabBar(expanding=False, usesScrollButtons=True)
         self.tabs.setObjectName("shells")
         self.tabs.setDrawBase(False)
         self.tabs.setElideMode(Qt.ElideNone)
         self.tabs.currentChanged.connect(self._select)
-        self.tabs.tabCloseRequested.connect(self._close)
-        layout.addWidget(self.tabs)
+        shells = QHBoxLayout()
+        shells.setSpacing(8)
+        shells.addWidget(self.tabs, 0, Qt.AlignBottom)
+        shells.addWidget(theme.button("+ New shell", "link", self.new_shell), 0, Qt.AlignVCenter)
+        shells.addStretch(1)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.copy_button = theme.button("Copy", on_click=self._copy, tip="Copy selection (Ctrl+Shift+C)")
+        self.paste_button = theme.button("Paste", on_click=self._paste, tip="Paste (Ctrl+Shift+V)")
+        buttons.addWidget(self.copy_button)
+        buttons.addWidget(self.paste_button)
+        buttons.addWidget(theme.button("Open in system terminal", on_click=self._external))
+        buttons.addStretch(1)
+        # Shells on the left and actions on the right, on one row if there is room.
+        self.bar = QBoxLayout(QBoxLayout.LeftToRight)
+        self.bar.setSpacing(8)
+        self.bar.addLayout(shells, 1)
+        self.bar.addLayout(buttons)
+        layout.addLayout(self.bar)
         self.stack = QStackedWidget()
         self.stack.setMinimumHeight(160)
         self.placeholder = theme.label(
-            "No shell open. “+ New shell” logs in to this server.\nEach shell is its own SSH session, "
-            "so closing one leaves the port forwards running.", theme.MUTED, wrap=True)
+            "No shell open. “+ New shell” logs in to this server.", theme.MUTED, wrap=True)
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.stack.addWidget(self.placeholder)
         layout.addWidget(self.stack, 1)
+        layout.addSpacing(8)
+        layout.addWidget(theme.label("Each shell is its own SSH session, so closing one leaves the port forwards running.",
+                                     theme.MUTED, size=12, wrap=True))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        narrow = event.size().width() < 640
+        self.bar.setDirection(QBoxLayout.BottomToTop if narrow else QBoxLayout.LeftToRight)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(320, super().minimumSizeHint().height())
 
     def _command(self) -> list[str] | None:
         connection = self.manager.store.items.get(self.connection_id)
@@ -233,7 +250,10 @@ class TerminalTab(QWidget):
         while self.tabs.count():
             self.tabs.removeTab(0)
         for shell in shells:
-            self.tabs.addTab(shell.title)
+            index_added = self.tabs.addTab(shell.title)
+            close = theme.button("×", "close", tip=f"Close {shell.title}",
+                                 on_click=lambda _=False, s=shell: self._close(self.shells[self.connection_id].index(s)))
+            self.tabs.setTabButton(index_added, QTabBar.RightSide, close)
         self.tabs.blockSignals(False)
         self.tabs.setVisible(bool(shells))
         self.copy_button.setEnabled(bool(shells))

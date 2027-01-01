@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget
 
 from .. import ports
@@ -14,7 +14,7 @@ from .dialogs import ForwardDialog
 KIND = {LOCAL: "Local", REMOTE: "Remote", DYNAMIC: "SOCKS"}
 WIDE = 670
 # (stretch, minimum width) of the wide columns: toggle, type, name, listen, destination, status, buttons
-COLUMNS = ((0, 44), (0, 56), (3, 0), (0, 56), (4, 0), (0, 104), (0, 124))
+COLUMNS = ((0, 44), (0, 68), (3, 0), (0, 92), (4, 0), (0, 124), (0, 124))
 
 
 def columns(grid: QGridLayout, wide: bool) -> None:
@@ -33,14 +33,17 @@ class Row(QFrame):
         title = forward.name or forward.spec
         self.toggle = theme.Toggle(f"Forward {title} on or off", forward.enabled)
         self.toggle.clicked.connect(on_toggle)
-        self.kind = theme.label(KIND[forward.kind], bold=True, size=12)
+        self.kind = theme.label(KIND[forward.kind])
+        self.kind.setObjectName("chip")
+        self.kind.setAlignment(Qt.AlignCenter)
+        self.kind.setFixedSize(66, 24)
         self.name = theme.ElidedLabel(forward.name)
         self.listen = theme.ElidedLabel()
         self.target = theme.ElidedLabel()
         self.status = theme.ElidedLabel()
         self.listen_text = str(forward.listen_port) if forward.listen_host == "127.0.0.1" else \
             f"{forward.listen_host}:{forward.listen_port}"
-        self.target_text = "any destination" if forward.kind == DYNAMIC else f"{forward.dest_host}:{forward.dest_port}"
+        self.target_text = self._target(forward)
         for widget in (self.listen, self.target):
             widget.setFont(theme.mono())
         self.buttons = QWidget()
@@ -51,9 +54,17 @@ class Row(QFrame):
         buttons.addWidget(theme.button("Edit", "link", on_edit, f"Edit {title}"))
         buttons.addWidget(theme.button("Remove", "link", on_remove, f"Remove {title}"))
         self.grid = QGridLayout(self)
-        self.grid.setContentsMargins(12, 6, 12, 6)
+        self.grid.setContentsMargins(16, 10, 16, 10)
         self.grid.setHorizontalSpacing(10)
         self.arrange(True)
+
+    @staticmethod
+    def _target(forward) -> str:
+        if forward.kind == DYNAMIC:
+            return "any destination"
+        if forward.kind == REMOTE and forward.dest_host in ("localhost", "127.0.0.1"):
+            return f"my PC :{forward.dest_port}"
+        return f"{forward.dest_host}:{forward.dest_port}"
 
     def arrange(self, wide: bool) -> None:
         if wide == self.wide:
@@ -82,7 +93,7 @@ class Row(QFrame):
 
     def set_status(self, state: str, text: str) -> None:
         self.status.setText(text)
-        self.status.setStyleSheet(f"color:{theme.STATE_COLOUR[state]}; font-weight:600;")
+        self.status.setStyleSheet(f"color:{theme.STATE_COLOUR[state]}; font-weight:500; font-size:13px;")
 
 
 class ForwardsTab(QWidget):
@@ -104,10 +115,10 @@ class ForwardsTab(QWidget):
         self.table_layout.setSpacing(0)
         self.heading = QWidget()
         heading = QGridLayout(self.heading)
-        heading.setContentsMargins(12, 8, 12, 8)
+        heading.setContentsMargins(16, 10, 16, 10)
         heading.setHorizontalSpacing(10)
         columns(heading, True)
-        for index, text in enumerate(("On", "Type", "Name", "Listen", "Goes to", "Status", "")):
+        for index, text in enumerate(("ON", "TYPE", "NAME", "LISTEN PORT", "GOES TO", "STATUS", "")):
             heading.addWidget(theme.label(text, theme.MUTED, bold=True, size=12), 0, index)
         self.table_layout.addWidget(self.heading)
         self.empty = theme.label("No port forwards yet.", theme.MUTED, wrap=True)

@@ -51,7 +51,16 @@ QTabBar::tab {{ background: transparent; border: none; border-bottom: 3px solid 
 QTabBar::tab:selected {{ color: {INK}; border-bottom-color: {ACCENT}; font-weight: 600; }}
 QTabBar#shells::tab {{ padding: 8px 12px; margin-right: 4px; background: #e7e9ee; border: none; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
 QTabBar#shells::tab:selected {{ background: {TERM_BG}; color: white; }}
+QPushButton[kind="close"] {{ background: transparent; border: none; color: #8a93a3; padding: 0; min-width: 18px; max-width: 18px; min-height: 18px; }}
+QPushButton[kind="close"]:hover {{ color: {ACCENT}; }}
 QPlainTextEdit#log {{ background: {TERM_BG}; color: #e6e9ef; border: none; border-radius: 12px; padding: 10px; }}
+QLabel#chip {{ border: 1px solid {LINE}; border-radius: 6px; font-size: 12px; font-weight: 700; }}
+QLabel#preview {{ background: {BG}; border-radius: 8px; padding: 8px 12px; }}
+QScrollBar:vertical {{ background: transparent; border: none; width: 10px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: #c3c9d4; border-radius: 4px; min-height: 32px; margin: 1px 2px; }}
+QScrollBar::handle:vertical:hover {{ background: #99a1ae; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; border: none; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}
 QToolTip {{ background: {INK}; color: white; border: none; padding: 4px; }}
 """
 

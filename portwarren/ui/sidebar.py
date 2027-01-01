@@ -16,6 +16,8 @@ def status_text(connection, session) -> str:
     state = session.state if session else "off"
     if state == "up":
         count = sum(f.enabled for f in connection.forwards)
+        if connection.links > 1:
+            return f"Connected · {connection.links} links"
         return f"Connected · {count} forward{'s' * (count != 1)}" if count else "Connected"
     if state == "waiting":
         number, seconds = session.retry_info()
@@ -85,7 +87,7 @@ class Sidebar(QFrame):
         self.empty = theme.label("No connections yet. Add one, or import from your SSH config.", theme.MUTED, wrap=True)
         layout.addWidget(self.empty)
         self.new_button = theme.button("+ New connection", "primary")
-        self.import_button = theme.button("Import from SSH config")
+        self.import_button = theme.button("Import from ~/.ssh/config")
         layout.addWidget(self.new_button)
         layout.addWidget(self.import_button)
 

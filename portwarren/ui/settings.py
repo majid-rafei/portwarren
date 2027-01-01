@@ -31,6 +31,24 @@ def option(title: str, detail: str) -> tuple[QWidget, theme.Toggle]:
     return box, toggle
 
 
+class Fields(list):
+    """Collects the fields the helpers build, to be arranged in rows afterwards."""
+
+    def add(self, widget: QWidget, full: bool = False) -> QWidget:
+        self.append(widget)
+        return widget
+
+
+def row(*widgets: QWidget) -> QHBoxLayout:
+    """Fields side by side, sharing the width equally unless one has a fixed width."""
+    line = QHBoxLayout()
+    line.setSpacing(12)
+    for widget in widgets:
+        widget.setMinimumWidth(widget.minimumWidth() or 1)
+        line.addWidget(widget, 1, Qt.AlignTop)
+    return line
+
+
 def with_program(command: str, program: str) -> str:
     """`command` with its program (the first word) replaced by `program`; arguments stay."""
     program = QDir.toNativeSeparators(program).replace("%", "%%")  # ssh expands %h, %p ...
@@ -69,7 +87,7 @@ class Settings(QWidget):
         flow = theme.FlowLayout(footer, right=True)
         if footer_extra:
             flow.addWidget(theme.button("Test connection", on_click=self.run_test))
-        revert = theme.button("Revert", on_click=lambda: self.show_for(self.connection_id))
+        revert = theme.button("Cancel", on_click=lambda: self.show_for(self.connection_id))
         save = theme.button("Save", "primary", self.save)
         flow.addWidget(revert)
         flow.addWidget(save)
@@ -135,7 +153,7 @@ class Settings(QWidget):
         return combo
 
     def _connection_page(self) -> QWidget:
-        form = theme.Columns(250)
+        form = Fields()
         self.name = self._line(form, "Name")
         self.group = self._combo(form, "Group")
         self.host = self._line(form, "Host", font=True, tip="server.example.com or 203.0.113.10")
@@ -143,65 +161,86 @@ class Settings(QWidget):
         self.user = self._line(form, "User", font=True, tip="your local user name")
         self.keys = self._path_line(form, "Private key file", self.browse_keys, "blank: ssh's defaults",
                                     "For example ~/.ssh/id_ed25519. Separate several keys with ;")
-        self.links = self._number(form, "Parallel links", 1, 8)
-        self.links.setToolTip("More than 1 spreads the connections to local and SOCKS forwards\n"
-                              "over that many ssh connections")
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.Password)
         self.password.setMinimumWidth(60)
         self.password.textChanged.connect(lambda _: self._touched())
-        row = QWidget()
-        line = QHBoxLayout(row)
+        entry = QWidget()
+        line = QHBoxLayout(entry)
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(6)
         line.addWidget(self.password, 1)
         self.forget_button = theme.button("Remove", on_click=self.remove_password, tip="Forget the saved password")
         line.addWidget(self.forget_button)
-        box = field("Password (if not using a key)", row)
+        box = field("Password (if not using a key)", entry)
         box.caption.setBuddy(self.password)
         self.password.setAccessibleName("Password")
         form.add(box)
         self.jump = self._combo(form, "Jump host (ProxyJump)")
+        self.links = self._number(form, "Parallel links", 1, 8)
+        self.links.setToolTip("More than 1 spreads the connections to local and SOCKS forwards\n"
+                              "over that many ssh connections")
         self.proxy = self._path_line(form, "Proxy command (optional)", self.browse_program,
                                      hint_text="Browse picks the program and keeps the arguments")
         self.options = SshOptions()
         self.options.changed.connect(self._touched)
-        form.add(self.options, True)
-        form.add(theme.label("A password is kept in your system's keyring, not in PortWarren's files, and is not exported. "
-                             "Key passphrases are not saved: use ssh-agent.",
-                             theme.MUTED, size=12, wrap=True), True)
-        return self._page(form, footer_extra=True)
+
+        boxes = dict(zip(("name", "group", "host", "port", "user", "keys", "password", "jump", "links", "proxy"),
+                         form, strict=True))
+        boxes["port"].setFixedWidth(100)
+        content = QWidget()
+        rows = QVBoxLayout(content)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(12)
+        rows.addWidget(theme.label("Connection", bold=True, size=16))
+        for names in (("name", "group"), ("host", "port"), ("user", "password"), ("keys",), ("jump", "links"), ("proxy",)):
+            rows.addLayout(row(*(boxes[n] for n in names)))
+        rows.addWidget(self.options)
+        rows.addWidget(theme.label(
+            "A password is kept in your system's keyring, never in PortWarren's files or exports. "
+            "Key passphrases come from ssh-agent. More than one parallel link balances local and SOCKS forwards.",
+            theme.MUTED, size=12, wrap=True))
+        page = self._page(content, footer_extra=True)
+        return page
 
     def _reconnect_page(self) -> QWidget:
-        form = theme.Columns(190, most=3)
-        toggles = []
-        for title, detail in (
-            ("Reconnect automatically", "When the connection drops or ssh exits"),
-            ("Reconnect after sleep or network change", "Retry at once instead of waiting"),
-            ("Connect when the app starts", "Restores this connection after login"),
-            ("Notify me when it drops", "Desktop notification"),
-            ("Stop if any forward fails", "Off: the other forwards keep working"),
-        ):
+        content = QWidget()
+        rows = QVBoxLayout(content)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(12)
+        rows.addWidget(theme.label("Reconnection", bold=True, size=16))
+
+        def switch(title: str, detail: str) -> theme.Toggle:
             box, toggle = option(title, detail)
             toggle.toggled.connect(lambda _: self._touched())
-            form.add(box, True)
-            toggles.append(toggle)
-        self.auto, self.on_wake, self.on_start, self.notify, self.stop_on_failure = toggles
-        self.first_delay = self._number(form, "First retry after (s)", 1, 3600)
-        self.max_delay = self._number(form, "Longest wait (s)", 1, 86400)
-        self.attempts = self._number(form, "Give up after (retries)", 0, 86400, "never")
-        self.delay_note = theme.label("", theme.MUTED, size=12, wrap=True)
-        form.add(self.delay_note, True)
-        self.interval = self._number(form, "Keep-alive every (s)", 1, 3600)
-        self.count = self._number(form, "Missed replies allowed", 1, 100)
-        self.alive_note = theme.label("", theme.MUTED, size=12, wrap=True)
-        form.add(self.alive_note, True)
-        self.check_interval = self._number(form, "Health check every (s)", 0, 3600, "off")
-        self.check_timeout = self._number(form, "Reply time limit (s)", 1, 600)
-        self.check_failures = self._number(form, "Failed checks allowed", 1, 100)
-        self.check_note = theme.label("", theme.MUTED, size=12, wrap=True)
-        form.add(self.check_note, True)
-        return self._page(form, footer_extra=False)
+            rows.addWidget(box)
+            return toggle
+
+        def numbers(*specs) -> list:
+            fields = Fields()
+            found = [self._number(fields, *spec) for spec in specs]
+            rows.addLayout(row(*fields))
+            return found
+
+        def note(text: str = ""):
+            widget = theme.label(text, theme.MUTED, size=12, wrap=True)
+            rows.addWidget(widget)
+            return widget
+
+        self.auto = switch("Reconnect automatically", "When the connection drops or ssh exits")
+        self.on_wake = switch("Reconnect after sleep or network change", "Retry at once instead of waiting")
+        self.on_start = switch("Connect when the app starts", "Restores this connection after login")
+        self.notify = switch("Notify me when it drops", "Desktop notification")
+        self.first_delay, self.max_delay, self.attempts = numbers(
+            ("First retry after (s)", 1, 3600), ("Longest wait (s)", 1, 86400), ("Give up after (retries)", 0, 86400, "never"))
+        self.delay_note = note()
+        self.interval, self.count = numbers(("Keep-alive every (s)", 1, 3600), ("Missed replies allowed", 1, 100))
+        self.alive_note = note()
+        self.check_interval, self.check_timeout, self.check_failures = numbers(
+            ("Health check every (s)", 0, 3600, "off"), ("Reply time limit (s)", 1, 600), ("Failed checks allowed", 1, 100))
+        self.check_note = note()
+        self.stop_on_failure = switch("Stop if any forward fails", "Off: the other forwards keep working")
+        return self._page(content, footer_extra=False)
 
     # ---------- data
 

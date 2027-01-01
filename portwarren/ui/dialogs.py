@@ -78,6 +78,7 @@ class ForwardDialog(QDialog):
         layout = QVBoxLayout(body)
         layout.setSpacing(10)
 
+        layout.addWidget(theme.label(self.windowTitle(), bold=True, size=16))
         kinds = QHBoxLayout()
         self.kinds = QButtonGroup(self)
         for index, (kind, title) in enumerate(((LOCAL, "Local"), (REMOTE, "Remote"), (DYNAMIC, "SOCKS"))):
@@ -105,6 +106,7 @@ class ForwardDialog(QDialog):
         self.status = theme.label("", wrap=True)
         layout.addWidget(self.status)
         self.preview = theme.label("", wrap=True)
+        self.preview.setObjectName("preview")
         self.preview.setFont(theme.mono())
         self.preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.preview)

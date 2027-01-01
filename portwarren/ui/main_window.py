@@ -4,13 +4,14 @@ Below NARROW pixels the two become separate screens with a back button.
 """
 from __future__ import annotations
 
+from html import escape
 import time
 from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QBoxLayout, QDialog, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import passwords
@@ -74,7 +75,11 @@ class LogTab(QWidget):
         lines = list(session.lines) if session else []
         if lines != self.shown:
             self.shown = lines
-            self.text.setPlainText("\n".join(f"{t}  {m}" for t, m, _ in lines))
+            self.text.clear()
+            for when, message, level in lines:
+                colour = {"warn": "#f0c05a", "error": "#ff8a80"}.get(level, "#e6e9ef")
+                self.text.appendHtml(f'<span style="color:#8b95a7; white-space:pre">{when}  </span>'
+                                     f'<span style="color:{colour}; white-space:pre-wrap">{escape(message)}</span>')
             bar = self.text.verticalScrollBar()
             bar.setValue(bar.maximum())
         waiting = bool(session and session.state in ("waiting", "failed") and session.wanted)
@@ -174,17 +179,32 @@ class MainWindow(QMainWindow):
         self.title = theme.ElidedLabel()
         self.title.setStyleSheet("font-size:22px; font-weight:700;")
         self.title.setMinimumHeight(30)
-        self.subtitle = theme.ElidedLabel()
-        self.subtitle.setStyleSheet(f"color:{theme.MUTED};")
-        layout.addWidget(self.title)
-        layout.addWidget(self.subtitle)
-        actions = QWidget()
-        flow = theme.FlowLayout(actions)
+        self.subtitle = theme.label("", theme.MUTED)
+        self.subtitle.setFont(theme.mono(13))
+        self.subtitle.setStyleSheet(f"color:{theme.MUTED}; font-family:'{theme.mono().family()}';")
+        self.via = theme.ElidedLabel()
+        self.via.setStyleSheet(f"color:{theme.MUTED};")
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        names.addWidget(self.title)
+        where = QHBoxLayout()
+        where.setSpacing(0)
+        where.addWidget(self.subtitle)
+        where.addWidget(self.via, 1)
+        names.addLayout(where)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addWidget(theme.button("Duplicate", on_click=self.duplicate))
+        actions.addWidget(theme.button("Delete", "danger", self.delete))
         self.connect_button = theme.button("Connect", "primary", self._connect_clicked)
-        flow.addWidget(self.connect_button)
-        flow.addWidget(theme.button("Duplicate", on_click=self.duplicate))
-        flow.addWidget(theme.button("Delete", "danger", self.delete))
-        layout.addWidget(actions)
+        actions.addWidget(self.connect_button)
+        actions.addStretch(1)
+        # Name on the left, buttons on the right; stacked when the window is narrow.
+        self.header = QBoxLayout(QBoxLayout.LeftToRight)
+        self.header.setSpacing(8)
+        self.header.addLayout(names, 1)
+        self.header.addLayout(actions)
+        layout.addLayout(self.header)
 
         status = QHBoxLayout()
         self.dot = theme.Dot()
@@ -202,7 +222,7 @@ class MainWindow(QMainWindow):
         self.settings = Settings(self.manager)
         self.terminal = TerminalTab(self.manager)
         self.log = LogTab(self.manager)
-        for widget, name in ((self.settings.connection_page, "Connection"), (self.forwards, "Port forwards"),
+        for widget, name in ((self.forwards, "Port forwards"), (self.settings.connection_page, "Connection"),
                              (self.settings.reconnect_page, "Reconnection"), (self.terminal, "Terminal"), (self.log, "Log")):
             self.tabs.addTab(widget, name)
         layout.addWidget(self.tabs, 1)
@@ -235,6 +255,7 @@ class MainWindow(QMainWindow):
             self.sidebar.show()
             self.stack.show()
         self.back.setVisible(self.narrow)
+        self.header.setDirection(QBoxLayout.TopToBottom if self.narrow else QBoxLayout.LeftToRight)
 
     def show_list(self) -> None:
         self.showing_list = True
@@ -284,9 +305,8 @@ class MainWindow(QMainWindow):
         self.title.setText(connection.name)
         where = f"{connection.user + '@' if connection.user else ''}{connection.host}:{connection.port}"
         jump = self.store.items.get(connection.jump)
-        if connection.jump:
-            where += f"  ·  through {jump.name if jump else connection.jump}"
         self.subtitle.setText(where)
+        self.via.setText(f"  ·  through {jump.name if jump else connection.jump}" if connection.jump else "")
         active = bool(session and session.wanted)
         self.connect_button.setText("Disconnect" if active else "Connect")
         kind = "danger" if active else "primary"
