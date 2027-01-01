@@ -222,7 +222,7 @@ class MainWindow(QMainWindow):
         self.settings = Settings(self.manager)
         self.terminal = TerminalTab(self.manager)
         self.log = LogTab(self.manager)
-        for widget, name in ((self.forwards, "Port forwards"), (self.settings.connection_page, "Connection"),
+        for widget, name in ((self.settings.connection_page, "Connection"), (self.forwards, "Port forwards"),
                              (self.settings.reconnect_page, "Reconnection"), (self.terminal, "Terminal"), (self.log, "Log")):
             self.tabs.addTab(widget, name)
         layout.addWidget(self.tabs, 1)
