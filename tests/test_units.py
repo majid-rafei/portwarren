@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from portwarren import ports, sshconf
+from portwarren import platform_, ports, sshconf
 from portwarren.model import (DYNAMIC, LOCAL, REMOTE, Connection, Forward, Reconnect, Store, read_file)
 
 
@@ -61,11 +61,26 @@ def test_config_includes_jump_chain_and_detects_loops():
         sshconf.render(inner, both, batch=True)
 
 
+def allow_ssh(folder):
+    """pytest's temp folders have permissions that Windows' ssh refuses."""
+    if sys.platform != "win32":
+        return
+    for change in (["/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:(OI)(CI)F"], ["/remove:g", "*S-1-3-4"]):
+        subprocess.run(["icacls", str(folder), *change], check=True, capture_output=True)
+
+
+def test_ssh_accepts_the_generated_config(tmp_path, monkeypatch):
+    allow_ssh(tmp_path)
+    monkeypatch.setenv("PORTWARREN_CONFIG_DIR", str(tmp_path / "settings"))
+    connection = Connection(name="a", host="example.com")
+    path = sshconf.write(connection, {connection.id: connection}, batch=True)
+    result = subprocess.run([platform_.ssh_path(), "-G", "-F", str(path), sshconf.alias(connection)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_import(tmp_path):
-    if sys.platform == "win32":
-        # Windows' ssh refuses config files with the temp folder's inherited permissions.
-        subprocess.run(["icacls", str(tmp_path), "/inheritance:r", "/grant:r",
-                        f"{os.environ['USERNAME']}:(OI)(CI)F"], check=True, capture_output=True)
+    allow_ssh(tmp_path)
     (tmp_path / "extra").write_text("Host inner\n  HostName 10.0.0.2\n  ProxyJump gate\n")
     config = tmp_path / "config"
     config.write_text(

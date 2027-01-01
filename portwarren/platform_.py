@@ -28,6 +28,13 @@ def restore_library_path() -> None:
         os.environ["LD_LIBRARY_PATH"] = original
 
 
+def make_private_dir(path: Path, parents: bool = False) -> None:
+    """Create a folder only this user can read. Windows' profile folders already
+    are, and asking for mode 0o700 there makes Python set permissions that
+    Windows' ssh rejects for config files."""
+    path.mkdir(parents=parents, exist_ok=True, mode=0o777 if WINDOWS else 0o700)
+
+
 def config_dir() -> Path:
     override = os.environ.get("PORTWARREN_CONFIG_DIR")
     if override:
@@ -36,7 +43,7 @@ def config_dir() -> Path:
         path = Path(os.environ.get("APPDATA", Path.home())) / "portwarren"
     else:
         path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "portwarren"
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    make_private_dir(path, parents=True)
     return path
 
 
@@ -50,7 +57,7 @@ def runtime_dir() -> Path:
     """Short path for control sockets (Unix limits them to about 100 bytes)."""
     base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
     path = Path(base) / f"portwarren-{instance_key()}"
-    path.mkdir(exist_ok=True, mode=0o700)
+    make_private_dir(path)
     if not WINDOWS:
         if path.stat().st_uid != os.getuid():
             raise RuntimeError(f"{path} belongs to another user")

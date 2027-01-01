@@ -70,7 +70,7 @@ def render(connection: Connection, connections: dict[str, Connection], batch: bo
 
 def write(connection: Connection, connections: dict[str, Connection], batch: bool, suffix: str = "") -> Path:
     folder = platform_.config_dir() / "ssh"
-    folder.mkdir(exist_ok=True, mode=0o700)
+    platform_.make_private_dir(folder)
     path = folder / f"{connection.id}{suffix or ('' if batch else '.term')}.conf"
     path.write_text(render(connection, connections, batch), encoding="utf-8")
     path.chmod(0o600)
