@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' qrc: file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'">
+<link rel="stylesheet" href="xterm.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1c2430; }
+  #box { position: absolute; inset: 8px; }
+</style>
+</head>
+<body>
+<div id="box"></div>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script>
+new QWebChannel(qt.webChannelTransport, (channel) => {
+  const bridge = channel.objects.bridge;
+  const term = new Terminal({
+    fontSize: 14, cursorBlink: true, scrollback: 10000,
+    fontFamily: '"Ubuntu Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+    theme: { background: '#1c2430', foreground: '#e6e9ef' }
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(document.getElementById('box'));
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.ctrlKey && event.shiftKey && (event.code === 'KeyC' || event.code === 'KeyV')) {
+      event.preventDefault();
+      if (event.type === 'keydown') {
+        if (event.code === 'KeyC') bridge.copy(term.getSelection()); else bridge.request_paste();
+      }
+      return false;
+    }
+    return true;
+  });
+  bridge.output.connect((text) => term.write(text));
+  bridge.paste.connect((text) => term.paste(text));
+  bridge.selection_wanted.connect(() => bridge.copy(term.getSelection()));
+  term.onData((data) => bridge.input(data));
+  term.onResize(({ rows, cols }) => bridge.resize(rows, cols));
+  const refit = () => { if (window.innerWidth > 40 && window.innerHeight > 40) fit.fit(); };
+  new ResizeObserver(refit).observe(document.getElementById('box'));
+  refit();
+  bridge.ready(term.rows, term.cols);
+  term.focus();
+});
+</script>
+</body>
+</html>

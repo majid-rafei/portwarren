@@ -1,0 +1,281 @@
+"""Remote shells: a real pseudo-terminal shown with xterm.js."""
+from __future__ import annotations
+
+import codecs
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import (QMessageBox, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
+
+from .. import platform_, sshconf
+from . import theme
+
+PAGE = Path(__file__).resolve().parent.parent / "assets" / "terminal.html"
+
+
+class Pty:
+    """The same small interface over ptyprocess (Linux) and pywinpty (Windows)."""
+
+    def __init__(self, argv: list[str], rows: int, cols: int):
+        import os
+
+        environment = {**os.environ, "TERM": "xterm-256color"}
+        if platform_.WINDOWS:
+            from winpty import PtyProcess
+
+            self.process = PtyProcess.spawn(argv, dimensions=(rows, cols), env=environment)
+            self.decoder = None
+        else:
+            from ptyprocess import PtyProcess
+
+            self.process = PtyProcess.spawn(argv, dimensions=(rows, cols), env=environment)
+            self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def read(self) -> str:
+        """Block for output. Raises EOFError when the program has gone."""
+        try:
+            data = self.process.read(65536)
+        except OSError as error:
+            raise EOFError from error
+        return self.decoder.decode(data) if self.decoder else data
+
+    def write(self, text: str) -> None:
+        try:
+            self.process.write(text if platform_.WINDOWS else text.encode("utf-8"))
+        except (OSError, EOFError):
+            pass
+
+    def resize(self, rows: int, cols: int) -> None:
+        try:
+            self.process.setwinsize(rows, cols)
+        except (OSError, EOFError):
+            pass
+
+    def close(self) -> None:
+        try:
+            self.process.terminate(force=True)
+        except (OSError, EOFError):
+            pass
+
+
+class Bridge(QObject):
+    """What the JavaScript side can call and listen to."""
+
+    output = Signal(str)
+    paste = Signal(str)
+    selection_wanted = Signal()
+    exited = Signal(object)
+    received = Signal(object, str)
+
+    def __init__(self, argv: list[str], parent=None):
+        super().__init__(parent)
+        self.argv, self.pty, self.size = argv, None, (24, 80)
+        self.received.connect(lambda pty, text: pty is self.pty and self.output.emit(text))
+        self.exited.connect(self._exited)
+
+    def spawn(self) -> None:
+        try:
+            self.pty = Pty(self.argv, *self.size)
+        except Exception as error:  # the libraries raise their own types
+            self.output.emit(f"Could not start ssh: {error}\r\n")
+            return
+        threading.Thread(target=self._pump, args=(self.pty,), daemon=True).start()
+
+    def _pump(self, pty: Pty) -> None:
+        try:
+            while True:
+                text = pty.read()
+                if text:
+                    self.received.emit(pty, text)
+        except EOFError:
+            pass
+        except RuntimeError:
+            return  # the window closed while we were reading
+        try:
+            self.exited.emit(pty)
+        except RuntimeError:
+            pass
+
+    def _exited(self, pty) -> None:
+        if pty is self.pty:
+            self.pty = None
+            pty.close()
+            self.output.emit("\r\n\x1b[33m[Session ended. Press Enter to reconnect.]\x1b[0m\r\n")
+
+    def close(self) -> None:
+        pty, self.pty = self.pty, None
+        if pty:
+            pty.close()
+
+    @Slot(int, int)
+    def ready(self, rows: int, cols: int) -> None:
+        self.size = (rows, cols)
+        if not self.pty:
+            self.spawn()
+
+    @Slot(str)
+    def input(self, text: str) -> None:
+        if self.pty:
+            self.pty.write(text)
+        elif "\r" in text:
+            self.spawn()
+
+    @Slot(int, int)
+    def resize(self, rows: int, cols: int) -> None:
+        self.size = (rows, cols)
+        if self.pty:
+            self.pty.resize(rows, cols)
+
+    @Slot(str)
+    def copy(self, text: str) -> None:
+        if text:
+            QGuiApplication.clipboard().setText(text)
+
+    @Slot()
+    def request_paste(self) -> None:
+        self.paste.emit(QGuiApplication.clipboard().text())
+
+
+class Shell(QWebEngineView):
+    def __init__(self, argv: list[str], parent=None):
+        super().__init__(parent)
+        self.setContextMenuPolicy(Qt.NoContextMenu)
+        self.page().setBackgroundColor(QColor(theme.TERM_BG))
+        self.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
+        self.bridge = Bridge(argv, self)
+        channel = QWebChannel(self.page())
+        channel.registerObject("bridge", self.bridge)
+        self.page().setWebChannel(channel)
+        self.load(QUrl.fromLocalFile(str(PAGE)))
+
+
+class TerminalTab(QWidget):
+    """Shells are kept per connection while you look at other ones."""
+
+    def __init__(self, manager, parent=None):
+        super().__init__(parent)
+        self.manager, self.connection_id = manager, ""
+        self.shells: dict[str, list[Shell]] = {}
+        self.counter: dict[str, int] = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(0)
+        bar = QWidget()
+        flow = theme.FlowLayout(bar)
+        flow.addWidget(theme.button("+ New shell", "primary", self.new_shell))
+        self.copy_button = theme.button("Copy", on_click=self._copy, tip="Copy selection (Ctrl+Shift+C)")
+        self.paste_button = theme.button("Paste", on_click=self._paste, tip="Paste (Ctrl+Shift+V)")
+        flow.addWidget(self.copy_button)
+        flow.addWidget(self.paste_button)
+        flow.addWidget(theme.button("Open in system terminal", on_click=self._external))
+        layout.addWidget(bar)
+        layout.addSpacing(8)
+        self.tabs = QTabBar(tabsClosable=True, expanding=False, usesScrollButtons=True)
+        self.tabs.setObjectName("shells")
+        self.tabs.setDrawBase(False)
+        self.tabs.setElideMode(Qt.ElideNone)
+        self.tabs.currentChanged.connect(self._select)
+        self.tabs.tabCloseRequested.connect(self._close)
+        layout.addWidget(self.tabs)
+        self.stack = QStackedWidget()
+        self.stack.setMinimumHeight(160)
+        self.placeholder = theme.label(
+            "No shell open. “+ New shell” logs in to this server.\nEach shell is its own SSH session, "
+            "so closing one leaves the port forwards running.", theme.MUTED, wrap=True)
+        self.placeholder.setAlignment(Qt.AlignCenter)
+        self.stack.addWidget(self.placeholder)
+        layout.addWidget(self.stack, 1)
+
+    def _command(self) -> list[str] | None:
+        connection = self.manager.store.items.get(self.connection_id)
+        if not connection:
+            return None
+        try:
+            config = sshconf.write(connection, self.manager.store.items, batch=False)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, "Terminal", str(error))
+            return None
+        return [platform_.ssh_path(), "-F", str(config), sshconf.alias(connection)]
+
+    def show_for(self, connection_id: str) -> None:
+        self.connection_id = connection_id
+        self._rebuild(0)
+
+    def _rebuild(self, index: int) -> None:
+        shells = self.shells.get(self.connection_id, [])
+        self.tabs.blockSignals(True)
+        while self.tabs.count():
+            self.tabs.removeTab(0)
+        for shell in shells:
+            self.tabs.addTab(shell.title)
+        self.tabs.blockSignals(False)
+        self.tabs.setVisible(bool(shells))
+        self.copy_button.setEnabled(bool(shells))
+        self.paste_button.setEnabled(bool(shells))
+        if shells:
+            index = max(0, min(index, len(shells) - 1))
+            self.tabs.setCurrentIndex(index)
+            self._select(index)
+        else:
+            self.stack.setCurrentWidget(self.placeholder)
+
+    def new_shell(self) -> None:
+        argv = self._command()
+        if not argv:
+            return
+        shell = Shell(argv)
+        number = self.counter[self.connection_id] = self.counter.get(self.connection_id, 0) + 1
+        shell.title = f"Shell {number}"
+        self.stack.addWidget(shell)
+        self.shells.setdefault(self.connection_id, []).append(shell)
+        self._rebuild(len(self.shells[self.connection_id]) - 1)
+
+    def _current(self) -> Shell | None:
+        shells = self.shells.get(self.connection_id, [])
+        index = self.tabs.currentIndex()
+        return shells[index] if 0 <= index < len(shells) else None
+
+    def _select(self, _index: int) -> None:
+        shell = self._current()
+        if shell:
+            self.stack.setCurrentWidget(shell)
+            shell.setFocus()
+
+    def _discard(self, shell: Shell) -> None:
+        shell.bridge.close()
+        self.stack.removeWidget(shell)
+        shell.deleteLater()
+
+    def _close(self, index: int) -> None:
+        self._discard(self.shells[self.connection_id].pop(index))
+        self._rebuild(index)
+
+    def forget(self, connection_id: str) -> None:
+        for shell in self.shells.pop(connection_id, []):
+            self._discard(shell)
+
+    def close_all(self) -> None:
+        for connection_id in list(self.shells):
+            self.forget(connection_id)
+
+    def _copy(self) -> None:
+        shell = self._current()
+        if shell:
+            shell.bridge.selection_wanted.emit()
+            shell.setFocus()
+
+    def _paste(self) -> None:
+        shell = self._current()
+        if shell:
+            shell.bridge.request_paste()
+            shell.setFocus()
+
+    def _external(self) -> None:
+        argv = self._command()
+        if argv and not platform_.open_system_terminal(argv):
+            QMessageBox.warning(self, "Terminal", "No terminal program was found on this computer.")

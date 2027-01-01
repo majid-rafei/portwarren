@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PortWarren
+Comment=SSH connections, port forwards and shells
+Exec=/opt/portwarren/PortWarren
+Icon=portwarren
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;tunnel;port;forward;
+StartupWMClass=portwarren
