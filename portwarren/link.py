@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtNetwork import QTcpSocket
 
 from . import platform_, ports
@@ -29,16 +29,24 @@ def hint(line: str) -> str:
     return ""
 
 
+def process_environment(extra: dict[str, str]) -> QProcessEnvironment:
+    environment = QProcessEnvironment.systemEnvironment()
+    for key, value in extra.items():
+        environment.insert(key, value)
+    return environment
+
+
 class Link(QObject):
     changed = Signal()
     log = Signal(str, str)   # message, level: info | warn | error
     dropped = Signal(str)    # it was up and went away
 
-    def __init__(self, args: list[str], settings: Reconnect, control_socket: str = "", parent=None, prepare=None):
+    def __init__(self, args: list[str], settings: Reconnect, control_socket: str = "", parent=None, prepare=None,
+                 environment: dict[str, str] | None = None):
         """`args` ends with the host. `prepare` gives further options for each start."""
         super().__init__(parent)
         self.args, self.settings, self.control_socket = args, settings, control_socket
-        self.prepare = prepare
+        self.prepare, self.environment = prepare, environment or {}
         # Health check: misses in a row, and the last round trip in milliseconds.
         self.misses, self.latency = 0, 0
         self._probe: QTcpSocket | None = None
@@ -112,6 +120,8 @@ class Link(QObject):
         process = QProcess(self)
         self.process = process
         process.setProgram(platform_.ssh_path())
+        if self.environment:
+            process.setProcessEnvironment(process_environment(self.environment))
         process.setArguments([*self.args[:-1], *extra, self.args[-1]])
         process.setStandardInputFile(QProcess.nullDevice())
         process.setStandardOutputFile(QProcess.nullDevice())
@@ -200,6 +210,11 @@ class Link(QObject):
             self.dropped.emit(self.error)
         self.attempt += 1
         limit = self.settings.max_attempts
+        if self.environment and "permission denied" in self.error.lower():
+            # Trying a wrong password again and again gets the address banned.
+            self.log.emit("The server refused the saved password; not retrying", "error")
+            self._set(FAILED)
+            return
         if not self.settings.auto or (limit and self.attempt > limit):
             if self.settings.auto:
                 self.log.emit(f"Gave up after {limit} retries", "error")

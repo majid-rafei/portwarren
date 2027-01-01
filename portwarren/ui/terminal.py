@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import codecs
+import re
 import threading
 from pathlib import Path
 
@@ -12,10 +13,13 @@ from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QMessageBox, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
-from .. import platform_, sshconf
+from .. import passwords, platform_, sshconf
 from . import theme
 
 PAGE = Path(__file__).resolve().parent.parent / "assets" / "terminal.html"
+
+
+_ESCAPES = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-_])")
 
 
 class Pty:
@@ -72,10 +76,12 @@ class Bridge(QObject):
     exited = Signal(object)
     received = Signal(object, str)
 
-    def __init__(self, argv: list[str], parent=None):
+    def __init__(self, argv: list[str], parent=None, login=None):
+        """`login` is (test for the question, password getter), for a saved password."""
         super().__init__(parent)
         self.argv, self.pty, self.size = argv, None, (24, 80)
-        self.received.connect(lambda pty, text: pty is self.pty and self.output.emit(text))
+        self.login, self._asked, self._seen = login, True, ""
+        self.received.connect(self._received)
         self.exited.connect(self._exited)
 
     def spawn(self) -> None:
@@ -84,7 +90,22 @@ class Bridge(QObject):
         except Exception as error:  # the libraries raise their own types
             self.output.emit(f"Could not start ssh: {error}\r\n")
             return
+        self._asked, self._seen = self.login is None, ""
         threading.Thread(target=self._pump, args=(self.pty,), daemon=True).start()
+
+    def _received(self, pty, text: str) -> None:
+        if pty is not self.pty:
+            return
+        self.output.emit(text)
+        if self._asked:
+            return
+        # Type the password once, when ssh asks for this server's own.
+        asked, password = self.login
+        self._seen = (self._seen + _ESCAPES.sub("", text))[-400:]
+        if asked(self._seen.rstrip(" ").replace("\r", "\n").split("\n")[-1]):
+            self._asked = True
+            if secret := password():
+                pty.write(secret + "\r")
 
     def _pump(self, pty: Pty) -> None:
         try:
@@ -142,12 +163,12 @@ class Bridge(QObject):
 
 
 class Shell(QWebEngineView):
-    def __init__(self, argv: list[str], parent=None):
+    def __init__(self, argv: list[str], parent=None, login=None):
         super().__init__(parent)
         self.setContextMenuPolicy(Qt.NoContextMenu)
         self.page().setBackgroundColor(QColor(theme.TERM_BG))
         self.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
-        self.bridge = Bridge(argv, self)
+        self.bridge = Bridge(argv, self, login)
         channel = QWebChannel(self.page())
         channel.registerObject("bridge", self.bridge)
         self.page().setWebChannel(channel)
@@ -228,7 +249,9 @@ class TerminalTab(QWidget):
         argv = self._command()
         if not argv:
             return
-        shell = Shell(argv)
+        connection = self.manager.store.items[self.connection_id]
+        login = passwords.prompt(connection)
+        shell = Shell(argv, login=login)
         number = self.counter[self.connection_id] = self.counter.get(self.connection_id, 0) + 1
         shell.title = f"Shell {number}"
         self.stack.addWidget(shell)

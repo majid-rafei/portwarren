@@ -29,7 +29,7 @@ jobs:
           version=$(uv version --short)
           echo "VERSION=$version" >> "$GITHUB_ENV"
           uv run --with pyinstaller pyinstaller --noconfirm --noconsole --name PortWarren \
-            --collect-data portwarren portwarren/__main__.py
+            --collect-data portwarren --collect-all keyring portwarren/__main__.py
           sh packaging/build-deb.sh "$version"
       - name: Install the package and start it
         run: |
@@ -38,6 +38,10 @@ jobs:
           QT_QPA_PLATFORM=offscreen PORTWARREN_CONFIG_DIR="$RUNNER_TEMP/config" \
             timeout 20 portwarren || status=$?
           test "$status" -eq 124 || test "$status" -eq 0
+          # ssh runs the program to get a saved password: its output must arrive.
+          answer=$(PORTWARREN_ASKPASS='[["me","host","abc"]]' PORTWARREN_ASKPASS_TYPED='["abc","s3cret"]' \
+            portwarren "me@host's password: ")
+          test "$answer" = s3cret
       - uses: actions/upload-artifact@v4
         with:
           name: deb
@@ -60,7 +64,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = uv version --short
           uv run python packaging/make_icon.py
-          uv run --with pyinstaller pyinstaller --noconfirm --noconsole --name PortWarren --icon build/portwarren.ico --collect-data portwarren --collect-all winpty portwarren/__main__.py
+          uv run --with pyinstaller pyinstaller --noconfirm --noconsole --name PortWarren --icon build/portwarren.ico --collect-data portwarren --collect-all keyring --collect-all winpty portwarren/__main__.py
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$version" packaging\portwarren.iss
       - name: Install and start it
@@ -73,6 +77,11 @@ jobs:
           Start-Sleep 20
           if ($app.HasExited) { throw "PortWarren exited with $($app.ExitCode)" }
           Stop-Process -Id $app.Id -Force
+          # ssh runs the program to get a saved password: its output must arrive.
+          $env:PORTWARREN_ASKPASS = '[["me","host","abc"]]'
+          $env:PORTWARREN_ASKPASS_TYPED = '["abc","s3cret"]'
+          $answer = & "$env:LOCALAPPDATA\Programs\PortWarren\PortWarren.exe" "me@host's password: " | Out-String
+          if ($answer.Trim() -ne "s3cret") { throw "askpass printed '$answer'" }
       - uses: actions/upload-artifact@v4
         with:
           name: exe

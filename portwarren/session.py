@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
-from . import platform_, ports, sshconf
+from . import passwords, platform_, ports, sshconf
 from .balancer import Balancer
 from .link import CONNECTING, FAILED, OFF, UP, WAITING, Link
 from .model import REMOTE, Connection, Forward
@@ -202,7 +202,8 @@ class Session(QObject):
     def _add_link(self, key: str, extra: list[str], control_socket: str = "") -> None:
         args = ["-F", str(self.config_path), *extra, sshconf.alias(self.connection)]
         prepare = (lambda k=key: self._member_args(k)) if key.startswith(MEMBER) else None
-        link = Link(args, self.connection.reconnect, control_socket, parent=self, prepare=prepare)
+        link = Link(args, self.connection.reconnect, control_socket, parent=self, prepare=prepare,
+                    environment=passwords.environment(self.connection, self.store.items))
         name = next((f.name or f.spec for f in self.connection.forwards if f.id == key), "")
         if prepare:
             name = f"Link {int(key[len(MEMBER):]) + 1}"

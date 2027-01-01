@@ -141,6 +141,7 @@ class Connection:
     reconnect: Reconnect = field(default_factory=Reconnect)
     forwards: list[Forward] = field(default_factory=list)
     links: int = 1  # ssh connections that share the local and SOCKS forwards
+    use_password: bool = False  # the password itself is in the system keyring
     id: str = field(default_factory=new_id)
 
     def validate(self) -> None:

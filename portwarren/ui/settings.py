@@ -9,8 +9,8 @@ from pathlib import Path
 from PySide6.QtCore import QDir, QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMessageBox, QVBoxLayout, QWidget
 
-from .. import platform_, sshconf
-from ..link import hint
+from .. import passwords, platform_, sshconf
+from ..link import hint, process_environment
 from ..model import Connection, Reconnect
 from . import theme
 from .dialogs import field, home_relative, path_row, spin
@@ -50,7 +50,7 @@ class Settings(QWidget):
     def __init__(self, manager, parent=None):
         super().__init__(parent)
         self.manager, self.connection_id, self.loaded = manager, "", None
-        self.dirty, self.test = False, None
+        self.dirty, self.test, self.forget_password = False, None, False
         self.connection_page = self._connection_page()
         self.reconnect_page = self._reconnect_page()
 
@@ -146,13 +146,29 @@ class Settings(QWidget):
         self.links = self._number(form, "Parallel links", 1, 8)
         self.links.setToolTip("More than 1 spreads the connections to local and SOCKS forwards\n"
                               "over that many ssh connections")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setMinimumWidth(60)
+        self.password.textChanged.connect(lambda _: self._touched())
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
+        line.addWidget(self.password, 1)
+        self.forget_button = theme.button("Remove", on_click=self.remove_password, tip="Forget the saved password")
+        line.addWidget(self.forget_button)
+        box = field("Password (if not using a key)", row)
+        box.caption.setBuddy(self.password)
+        self.password.setAccessibleName("Password")
+        form.add(box)
         self.jump = self._combo(form, "Jump host (ProxyJump)")
         self.proxy = self._path_line(form, "Proxy command (optional)", self.browse_program,
                                      hint_text="Browse picks the program and keeps the arguments")
         self.options = SshOptions()
         self.options.changed.connect(self._touched)
         form.add(self.options, True)
-        form.add(theme.label("Passwords and passphrases are not saved. Use ssh-agent for keys with a passphrase.",
+        form.add(theme.label("A password is kept in your system's keyring, not in PortWarren's files, and is not exported. "
+                             "Key passphrases are not saved: use ssh-agent.",
                              theme.MUTED, size=12, wrap=True), True)
         return self._page(form, footer_extra=True)
 
@@ -205,6 +221,8 @@ class Settings(QWidget):
         self.user.setText(connection.user)
         self.keys.setText("; ".join(connection.identity_files))
         self.links.setValue(connection.links)
+        self.password.clear()
+        self._password_state(connection.use_password)
         self.jump.clear()
         self.jump.addItem("")
         for other in sorted(items.values(), key=lambda c: c.name.lower()):
@@ -249,12 +267,24 @@ class Settings(QWidget):
                 check_interval=self.check_interval.value(), check_timeout=self.check_timeout.value(),
                 check_failures=self.check_failures.value()),
             links=self.links.value(),
+            use_password=bool(self.password.text()) or (base.use_password and not self.forget_password),
         )
         connection.validate()
         if any(c.id != connection.id and c.name == connection.name for c in items.values()):
             raise ValueError(f"Another connection is already called {connection.name}")
         sshconf.render(connection, {**items, connection.id: connection}, batch=True)  # catches jump loops
         return connection
+
+    def _password_state(self, saved: bool) -> None:
+        self.forget_password = False
+        self.password.setPlaceholderText("saved; type to replace it" if saved else "")
+        self.forget_button.setVisible(saved)
+
+    def remove_password(self) -> None:
+        self.password.clear()
+        self._password_state(False)
+        self.forget_password = True
+        self._touched()
 
     def _notes(self) -> None:
         settings = Reconnect(first_delay=self.first_delay.value(), max_delay=self.max_delay.value())
@@ -280,7 +310,15 @@ class Settings(QWidget):
 
     def save(self) -> bool:
         try:
-            self.manager.save(self.build())
+            connection, typed = self.build(), self.password.text()
+            had_password = self.manager.store.items[connection.id].use_password
+            if typed:
+                passwords.save(connection.id, typed)
+            self.manager.save(connection)
+            if had_password and not connection.use_password:
+                passwords.delete(connection.id)
+            if typed:
+                self.manager.password_changed(connection.id)
         except (ValueError, OSError) as error:
             QMessageBox.warning(self, "Could not save", str(error))
             return False
@@ -304,6 +342,9 @@ class Settings(QWidget):
         process = QProcess(self)
         self.test = process
         limit = QTimer(process, singleShot=True, interval=45000, timeout=process.kill)
+        environment = passwords.environment(connection, items, self.password.text())
+        if environment:
+            process.setProcessEnvironment(process_environment(environment))
 
         def done(code=-1, _status=None):
             if self.test is not process:

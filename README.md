@@ -10,12 +10,16 @@ server. It runs on Linux and Windows.
 - Warnings when two connections want the same local port
 - Jump hosts and proxy commands
 - Built-in terminal (xterm.js), several shells per connection
+- Parallel links: spread a port's connections over several SSH connections
+- Health checks that restart a link when it stalls
+- Key or password login
 - Import from `~/.ssh/config`; export and import as JSON
 - A window that adapts from narrow to wide
 
 PortWarren uses your system's `ssh`, so your keys, `ssh-agent` and
-`known_hosts` work as usual. It never changes your SSH config, and it does not
-store passwords or passphrases.
+`known_hosts` work as usual. It never changes your SSH config. A password you
+save goes into the system keyring (GNOME Keyring, Windows Credential Manager);
+key passphrases are not stored.
 
 ## Download
 
@@ -87,11 +91,29 @@ system. Check key paths after importing; `~/.ssh/...` works on both.
 Importing copies the hosts into PortWarren. Later edits to `~/.ssh/config` are
 not picked up; import again after deleting the connection.
 
-## Keys and passphrases
+## Parallel links and health checks
+
+**Connection → Parallel links** above 1 opens that many SSH connections. Your
+applications still use one port; each new connection to it goes to the least
+busy healthy link. One TCP connection stays on one link, so a single download
+gets no faster. This applies to local and SOCKS forwards, and changing a forward
+reconnects the links.
+
+**Reconnection → Health check** sends a tiny request through every link at an
+interval. After several unanswered checks the link is restarted, which cuts the
+connections running through it. Set the interval to "off" to disable this.
+
+## Keys, passwords and passphrases
 
 The background connection cannot prompt for a passphrase, so a protected key
-must be loaded into `ssh-agent`. Password-only logins work in the Terminal tab
-but not for port forwarding.
+must be loaded into `ssh-agent`.
+
+For a server without a key, type the password in the **Connection** tab and
+save. It is used for the forwards and typed into the built-in terminal for you.
+Accept a new server's key in the Terminal tab first. Saved passwords are not
+part of exported connections. If the server refuses one, PortWarren stops
+retrying so that your address is not banned. This needs OpenSSH 8.4 or newer
+(`ssh -V`); older Windows 10 versions ship 8.1.
 
 ### Linux
 
@@ -207,7 +229,7 @@ none is installed (`sudo apt install openssh-server`), or point
 PyInstaller builds for the system it runs on:
 
 ```sh
-uv run --with pyinstaller pyinstaller --noconsole --name PortWarren --collect-data portwarren portwarren/__main__.py
+uv run --with pyinstaller pyinstaller --noconsole --name PortWarren --collect-data portwarren --collect-all keyring portwarren/__main__.py
 ```
 
 The result is in `dist/PortWarren/`.

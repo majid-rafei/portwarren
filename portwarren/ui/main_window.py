@@ -13,6 +13,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
+from .. import passwords
 from .. import __version__, model, platform_, sshconf
 from ..model import Connection
 from . import theme
@@ -192,7 +193,7 @@ class MainWindow(QMainWindow):
         status.addWidget(self.status, 1)
         layout.addLayout(status)
 
-        self.tabs = QTabWidget(documentMode=True, usesScrollButtons=True)
+        self.tabs = QTabWidget(usesScrollButtons=True)
         self.tabs.tabBar().setExpanding(False)
         self.tabs.tabBar().setElideMode(Qt.ElideNone)
         self.tabs.tabBar().setDrawBase(False)
@@ -341,6 +342,11 @@ class MainWindow(QMainWindow):
         for forward in data["forwards"]:
             forward["id"] = model.new_id()
         copy = Connection.from_dict(data)
+        if copy.use_password and (password := passwords.get(self.connection_id)):
+            try:
+                passwords.save(copy.id, password)
+            except OSError as error:
+                QMessageBox.warning(self, "Duplicate", str(error))
         self.manager.save(copy)
         self.select(copy.id)
 

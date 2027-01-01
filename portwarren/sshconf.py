@@ -47,7 +47,10 @@ def _block(connection: Connection, connections: dict[str, Connection], batch: bo
         lines.append("  ConnectTimeout 15")
     if batch:
         # No terminal to type into: fail with a message instead of hanging.
-        lines.append("  BatchMode yes")
+        if connection.use_password:
+            lines += ["  BatchMode no", "  NumberOfPasswordPrompts 1"]
+        else:
+            lines.append("  BatchMode yes")
         if target:
             # "Authenticated to ..." on stderr is how we know the link is up.
             lines.append("  LogLevel VERBOSE")

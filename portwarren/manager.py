@@ -6,6 +6,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QNetworkInformation
 
+from . import passwords
 from .link import WAITING
 from .model import Connection, Store
 from .session import Session
@@ -66,6 +67,18 @@ class Manager(QObject):
             session.update(self.store.items[key])
         self.changed.emit()
 
+    def password_changed(self, connection_id: str) -> None:
+        """Log in again wherever this connection's password is used."""
+        for key, session in list(self.sessions.items()):
+            current, seen = self.store.items[key], set()
+            while current and current.id not in seen:
+                if current.id == connection_id:
+                    if session.wanted:
+                        session.restart()
+                    break
+                seen.add(current.id)
+                current = self.store.items.get(current.jump)
+
     def delete(self, connection_id: str) -> None:
         users = [c.name for c in self.store.items.values() if c.jump == connection_id]
         if users:
@@ -74,7 +87,10 @@ class Manager(QObject):
         if session:
             session.stop()
             session.deleteLater()
+        had_password = self.store.items[connection_id].use_password
         self.store.remove(connection_id)
+        if had_password:
+            passwords.delete(connection_id)
         self.changed.emit()
 
     def shutdown(self) -> None:
