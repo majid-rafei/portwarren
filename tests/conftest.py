@@ -8,6 +8,7 @@ from __future__ import annotations
 import getpass
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -134,6 +135,11 @@ class Server:
                 except ProcessLookupError:
                     pass
             self.process = None
+
+    def stall(self):
+        """Freeze the logins that exist now: still connected, but nothing answers."""
+        for pid in _children(self.process.pid):
+            os.kill(pid, signal.SIGSTOP)
 
     def connection(self, **changes):
         from portwarren.model import Connection, Reconnect

@@ -53,3 +53,10 @@ def next_free_port(forward: Forward, connections: dict[str, Connection]) -> int:
         if port not in used and not port_problem(forward.listen_host, port):
             return port
     return forward.listen_port
+
+
+def free_port() -> int:
+    """A local port nothing uses right now."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]

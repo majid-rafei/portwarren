@@ -143,6 +143,9 @@ class Settings(QWidget):
         self.user = self._line(form, "User", font=True, tip="your local user name")
         self.keys = self._path_line(form, "Private key file", self.browse_keys, "blank: ssh's defaults",
                                     "For example ~/.ssh/id_ed25519. Separate several keys with ;")
+        self.links = self._number(form, "Parallel links", 1, 8)
+        self.links.setToolTip("More than 1 spreads the connections to local and SOCKS forwards\n"
+                              "over that many ssh connections")
         self.jump = self._combo(form, "Jump host (ProxyJump)")
         self.proxy = self._path_line(form, "Proxy command (optional)", self.browse_program,
                                      hint_text="Browse picks the program and keeps the arguments")
@@ -177,6 +180,11 @@ class Settings(QWidget):
         self.count = self._number(form, "Missed replies allowed", 1, 100)
         self.alive_note = theme.label("", theme.MUTED, size=12, wrap=True)
         form.add(self.alive_note, True)
+        self.check_interval = self._number(form, "Health check every (s)", 0, 3600, "off")
+        self.check_timeout = self._number(form, "Reply time limit (s)", 1, 600)
+        self.check_failures = self._number(form, "Failed checks allowed", 1, 100)
+        self.check_note = theme.label("", theme.MUTED, size=12, wrap=True)
+        form.add(self.check_note, True)
         return self._page(form, footer_extra=False)
 
     # ---------- data
@@ -196,6 +204,7 @@ class Settings(QWidget):
         self.port.setValue(connection.port)
         self.user.setText(connection.user)
         self.keys.setText("; ".join(connection.identity_files))
+        self.links.setValue(connection.links)
         self.jump.clear()
         self.jump.addItem("")
         for other in sorted(items.values(), key=lambda c: c.name.lower()):
@@ -214,6 +223,9 @@ class Settings(QWidget):
         self.attempts.setValue(settings.max_attempts)
         self.interval.setValue(settings.keepalive_interval)
         self.count.setValue(settings.keepalive_count)
+        self.check_interval.setValue(settings.check_interval)
+        self.check_timeout.setValue(settings.check_timeout)
+        self.check_failures.setValue(settings.check_failures)
         self.loaded = connection
         self._notes()
         self._set_dirty(False)
@@ -233,7 +245,10 @@ class Settings(QWidget):
                 auto=self.auto.isChecked(), on_wake=self.on_wake.isChecked(),
                 first_delay=self.first_delay.value(), max_delay=self.max_delay.value(),
                 max_attempts=self.attempts.value(), keepalive_interval=self.interval.value(),
-                keepalive_count=self.count.value(), stop_on_forward_failure=self.stop_on_failure.isChecked()),
+                keepalive_count=self.count.value(), stop_on_forward_failure=self.stop_on_failure.isChecked(),
+                check_interval=self.check_interval.value(), check_timeout=self.check_timeout.value(),
+                check_failures=self.check_failures.value()),
+            links=self.links.value(),
         )
         connection.validate()
         if any(c.id != connection.id and c.name == connection.name for c in items.values()):
@@ -246,6 +261,10 @@ class Settings(QWidget):
         waits = ", ".join(str(settings.delay(n)) for n in range(1, 8))
         self.delay_note.setText(f"The wait doubles after each failure: {waits} … seconds.")
         self.alive_note.setText(f"A dead link is noticed after about {self.interval.value() * self.count.value()} seconds.")
+        every = self.check_interval.value()
+        self.check_note.setText(
+            f"A link that stops answering is restarted after {self.check_failures.value()} failed checks." if every
+            else "Stalled links are only noticed by the keep-alive above.")
 
     def _touched(self) -> None:
         if self.loaded:

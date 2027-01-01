@@ -197,3 +197,58 @@ def test_shell(server, app, wait):
     bridge.input("exit\r")
     wait(lambda: "Session ended" in "".join(seen))
     bridge.close()
+
+
+def test_balances_over_links(server, echo, make, wait):
+    forward = Forward(listen_port=free_port(), dest_port=echo.port)
+    session = make(True, server.connection(forwards=[forward], links=3))
+    session.start()
+    wait(lambda: session.forward_status(forward)[1] == "Listening · 3 of 3 links", 30)
+    for _ in range(9):
+        assert ask(forward.listen_port) == b"hello"
+    balancer = session.balancers[forward.id]
+    assert sorted(balancer.served.values()) == [3, 3, 3]
+
+    session.links["_link0"].process.kill()  # one link dies: the port keeps working
+    wait(lambda: session.forward_status(forward)[1] == "Listening · 2 of 3 links")
+    assert session.state == "up"
+    for _ in range(4):
+        assert ask(forward.listen_port) == b"hello"
+    wait(lambda: session.forward_status(forward)[1] == "Listening · 3 of 3 links", 30)
+
+    session.stop()
+    assert not ask(forward.listen_port)
+
+
+def test_half_closed_connection_gets_its_reply(server, echo, make, wait):
+    forward = Forward(listen_port=free_port(), dest_port=echo.port)
+    session = make(True, server.connection(forwards=[forward], links=2))
+    session.start()
+    wait(listening(session, forward), 30)
+    with socket.create_connection(("127.0.0.1", forward.listen_port), 3) as client:
+        client.sendall(b"x" * 300_000)
+        client.shutdown(socket.SHUT_WR)
+        received = 0
+        while data := client.recv(65536):
+            received += len(data)
+    assert received == 300_000
+
+
+@pytest.mark.parametrize("multiplex", MODES)
+def test_restarts_a_stalled_link(server, echo, make, wait, multiplex):
+    forward = Forward(listen_port=free_port(), dest_port=echo.port)
+    connection = server.connection(forwards=[forward])
+    connection.reconnect.check_interval = 1
+    connection.reconnect.check_timeout = 1
+    connection.reconnect.check_failures = 2
+    connection.reconnect.keepalive_interval = 600  # only the health check can notice
+    session = make(multiplex, connection)
+    session.start()
+    wait(listening(session, forward))
+    link = next(iter(session.links.values()))
+    wait(lambda: link.latency > 0 or link._probe is None and link._probe_sent > 0)
+    assert link.healthy and not any("open failed" in text for _, text, _ in session.lines)
+    server.stall()
+    wait(lambda: any("stalled" in text for _, text, _ in session.lines), 20)
+    wait(listening(session, forward), 30)
+    wait(lambda: ask(forward.listen_port) == b"hello")

@@ -105,6 +105,9 @@ class Reconnect:
     keepalive_interval: int = 15
     keepalive_count: int = 3
     stop_on_forward_failure: bool = False
+    check_interval: int = 10  # seconds between health checks, 0 turns them off
+    check_timeout: int = 5
+    check_failures: int = 3   # checks missed in a row before a link is restarted
 
     def delay(self, attempt: int) -> int:
         """Seconds to wait before retry number `attempt` (1-based)."""
@@ -115,6 +118,8 @@ class Reconnect:
             (self.first_delay, 1, "First retry"), (self.max_delay, 1, "Longest wait"),
             (self.max_attempts, 0, "Give up after"), (self.keepalive_interval, 1, "Keep-alive interval"),
             (self.keepalive_count, 1, "Missed replies"),
+            (self.check_interval, 0, "Health check interval"), (self.check_timeout, 1, "Health check time limit"),
+            (self.check_failures, 1, "Failed checks allowed"),
         ):
             if not low <= value <= 86400:
                 raise ValueError(f"{what} must be between {low} and 86400")
@@ -135,6 +140,7 @@ class Connection:
     notify: bool = True
     reconnect: Reconnect = field(default_factory=Reconnect)
     forwards: list[Forward] = field(default_factory=list)
+    links: int = 1  # ssh connections that share the local and SOCKS forwards
     id: str = field(default_factory=new_id)
 
     def validate(self) -> None:
@@ -162,6 +168,8 @@ class Connection:
             if key.lower() not in ALLOWED_OPTIONS:
                 raise ValueError(f"ssh option {key!r} is not supported")
             _clean(value, key)
+        if not 1 <= self.links <= 8:
+            raise ValueError("Parallel links must be between 1 and 8")
         self.reconnect.validate()
         for forward in self.forwards:
             forward.validate()

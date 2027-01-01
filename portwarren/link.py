@@ -5,8 +5,9 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtNetwork import QTcpSocket
 
-from . import platform_
+from . import platform_, ports
 from .model import Reconnect
 
 OFF, CONNECTING, UP, WAITING, FAILED = "off", "connecting", "up", "waiting", "failed"
@@ -33,9 +34,17 @@ class Link(QObject):
     log = Signal(str, str)   # message, level: info | warn | error
     dropped = Signal(str)    # it was up and went away
 
-    def __init__(self, args: list[str], settings: Reconnect, control_socket: str = "", parent=None):
+    def __init__(self, args: list[str], settings: Reconnect, control_socket: str = "", parent=None, prepare=None):
+        """`args` ends with the host. `prepare` gives further options for each start."""
         super().__init__(parent)
         self.args, self.settings, self.control_socket = args, settings, control_socket
+        self.prepare = prepare
+        # Health check: misses in a row, and the last round trip in milliseconds.
+        self.misses, self.latency = 0, 0
+        self._probe: QTcpSocket | None = None
+        self._probe_port, self._probe_sent, self._probe_noise = 0, 0.0, False
+        self._checks = QTimer(self, interval=settings.check_interval * 1000, timeout=self._check)
+        self._deadline = QTimer(self, singleShot=True, interval=settings.check_timeout * 1000, timeout=self._missed)
         self.state, self.error = OFF, ""
         self.attempt, self.up_since, self.retry_at = 0, 0.0, 0.0
         self.process: QProcess | None = None
@@ -45,6 +54,10 @@ class Link(QObject):
         self._settle = QTimer(self, singleShot=True, interval=SETTLE_MS, timeout=self._up)
         self._limit = QTimer(self, singleShot=True, interval=CONNECT_LIMIT_MS, timeout=self._too_slow)
         self._socket_poll = QTimer(self, interval=50, timeout=self._check_socket)
+
+    @property
+    def healthy(self) -> bool:
+        return self.state == UP and not self.misses
 
     def start(self) -> None:
         self.attempt = 0
@@ -64,6 +77,7 @@ class Link(QObject):
     def stop(self, wait: bool = False) -> None:
         for timer in (self._retry, self._settle, self._limit, self._socket_poll):
             timer.stop()
+        self._stop_checks()
         process, self.process = self.process, None
         if process and process.state() != QProcess.NotRunning:
             if platform_.WINDOWS:
@@ -88,10 +102,17 @@ class Link(QObject):
         if self.control_socket:
             # A killed ssh leaves its socket behind, which would block the next one.
             Path(self.control_socket).unlink(missing_ok=True)
+        extra = self.prepare() if self.prepare else []
+        if self.settings.check_interval:
+            # A forward to a port nothing listens on: the server's refusal takes
+            # one round trip through the link, whatever the real forwards lead to.
+            self._probe_port = ports.free_port()
+            extra += ["-L", f"127.0.0.1:{self._probe_port}:127.0.0.1:1"]
+        self.misses, self.latency = 0, 0
         process = QProcess(self)
         self.process = process
         process.setProgram(platform_.ssh_path())
-        process.setArguments(self.args)
+        process.setArguments([*self.args[:-1], *extra, self.args[-1]])
         process.setStandardInputFile(QProcess.nullDevice())
         process.setStandardOutputFile(QProcess.nullDevice())
         process.readyReadStandardError.connect(lambda p=process: self._read(p))
@@ -121,6 +142,9 @@ class Link(QObject):
             return
         if line.startswith(NOISE):
             return
+        if self._probe_noise and "open failed" in line:
+            self._probe_noise = False  # the expected answer to a health check
+            return
         lower = line.lower()
         bad = any(word in lower for word in ("error", "denied", "failed", "refused", "could not", "cannot", "timed out", "not responding"))
         if bad:
@@ -139,6 +163,8 @@ class Link(QObject):
             self._limit.stop()
             self.up_since, self.error = time.time(), ""
             self.log.emit("Connected", "info")
+            if self.settings.check_interval:
+                self._checks.start()
             self._set(UP)
 
     def _too_slow(self) -> None:
@@ -163,6 +189,7 @@ class Link(QObject):
             self._line(self._buffer.decode("utf-8", "replace").strip())
         for timer in (self._settle, self._limit, self._socket_poll):
             timer.stop()
+        self._stop_checks()
         self.process = None
         process.deleteLater()
         was_up = self.state == UP
@@ -183,3 +210,46 @@ class Link(QObject):
         self.log.emit(f"Retry {self.attempt} in {delay} s", "info")
         self._retry.start(delay * 1000)
         self._set(WAITING)
+
+    # ---------- health check
+
+    def _check(self) -> None:
+        if self._probe or self.state != UP:
+            return
+        probe = self._probe = QTcpSocket(self)
+        self._probe_sent, self._probe_noise = time.time(), True
+        probe.disconnected.connect(lambda p=probe: self._answered(p))
+        self._deadline.start()
+        probe.connectToHost("127.0.0.1", self._probe_port)
+
+    def _drop_probe(self) -> None:
+        probe, self._probe = self._probe, None
+        self._deadline.stop()
+        if probe:
+            probe.abort()
+            probe.deleteLater()
+
+    def _stop_checks(self) -> None:
+        self._checks.stop()
+        self._drop_probe()
+
+    def _answered(self, probe: QTcpSocket) -> None:
+        if probe is not self._probe:
+            return
+        self.latency = round((time.time() - self._probe_sent) * 1000)
+        self._drop_probe()
+        if self.misses:
+            self.misses = 0
+            self.log.emit(f"Link answers again ({self.latency} ms)", "info")
+            self.changed.emit()
+
+    def _missed(self) -> None:
+        self._drop_probe()
+        self.misses += 1
+        self.log.emit(f"Health check got no reply ({self.misses} of {self.settings.check_failures})", "warn")
+        if self.misses >= self.settings.check_failures and self.process:
+            self.error = "The link stalled"
+            self.log.emit("The link stalled; restarting it", "warn")
+            self._checks.stop()
+            self.process.kill()
+        self.changed.emit()

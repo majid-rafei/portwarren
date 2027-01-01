@@ -3,16 +3,23 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from . import platform_, ports, sshconf
+from .balancer import Balancer
 from .link import CONNECTING, FAILED, OFF, UP, WAITING, Link
-from .model import Connection, Forward
+from .model import REMOTE, Connection, Forward
 
 LISTENING, PENDING, BUSY, ERROR = "listening", "pending", "busy", "error"
 BASE = "_base"  # the process that carries no forward
+MEMBER = "_link"  # prefix of the processes that share the balanced forwards
+
+
+def _balanced(connection: Connection) -> bool:
+    return connection.links > 1 and any(f.enabled and f.listens_here for f in connection.forwards)
 
 
 class Session(QObject):
@@ -33,6 +40,9 @@ class Session(QObject):
         self._applied: dict[str, tuple[str, str]] = {}   # forward id -> (flag, spec)
         self._failed: dict[str, tuple[str, str]] = {}    # forward id -> (status, reason)
         self._control: QProcess | None = None
+        self.balanced = False
+        self.balancers: dict[str, Balancer] = {}          # forward id -> balancer
+        self._member_ports: dict[str, dict[str, int]] = {}  # link key -> forward id -> local port
         self._recheck = QTimer(self, interval=10000, timeout=self._retry_busy)
 
     # ---------- public
@@ -55,7 +65,10 @@ class Session(QObject):
         self._failed.clear()
         self._recheck.start()
         self._log("Connecting", "info")
-        if self.multiplex:
+        self.balanced = _balanced(self.connection)
+        if self.balanced:
+            self._sync_balanced()
+        elif self.multiplex:
             self._close_stale_master()
             self._add_link("", ["-N", "-M", "-S", self._socket()], self._socket())
         else:
@@ -66,6 +79,9 @@ class Session(QObject):
         was_wanted, self.wanted = self.wanted, False
         self._recheck.stop()
         self._drop_control()
+        balancers, self.balancers = self.balancers, {}
+        for balancer in balancers.values():
+            balancer.close()
         links, self.links = self.links, {}
         for link in links.values():
             link.stop(wait)
@@ -97,8 +113,16 @@ class Session(QObject):
             self.stop()
             self.error = str(error)
             return
-        if text != self.config_text or old.reconnect != connection.reconnect:
+        if text != self.config_text or old.reconnect != connection.reconnect or old.links != connection.links:
             self.restart()
+            return
+        if self.balanced or _balanced(connection):
+            # Every link carries every forward, so a change means new links.
+            def wanted(c):
+                return {(f.id, f.flag, f.spec) for f in c.forwards if f.enabled}
+
+            if wanted(old) != wanted(connection):
+                self.restart()
             return
         current = {f.id: (f.flag, f.spec) for f in connection.forwards if f.enabled}
         self._failed = {k: v for k, v in self._failed.items()
@@ -117,7 +141,10 @@ class Session(QObject):
     def state(self) -> str:
         if not self.wanted:
             return FAILED if self.error else OFF
-        states = {link.state for link in self.links.values()}
+        states = {link.state for key, link in self.links.items() if not key.startswith(MEMBER)}
+        members = {link.state for link in self._members().values()}
+        # Balanced links count as one: it is up while any of them is.
+        states |= {next((s for s in (UP, WAITING, CONNECTING, FAILED) if s in members), CONNECTING)} if members else set()
         for state in (WAITING, CONNECTING, UP, FAILED):
             if state in states:
                 return state
@@ -144,7 +171,15 @@ class Session(QObject):
             return OFF, "Off"
         if forward.id in self._failed:
             return self._failed[forward.id]
-        if self.multiplex:
+        if self.balanced and forward.listens_here:
+            members = self._members().values()
+            up = sum(link.healthy for link in members)
+            if any(link.state == UP for link in members):
+                return LISTENING, f"Listening · {up} of {len(members)} links"
+            if members and all(link.state == FAILED for link in members):
+                return ERROR, "Failed"
+            return PENDING, "Waiting"
+        if self.multiplex and not self.balanced:
             if forward.id in self._applied:
                 return LISTENING, "Listening" if forward.kind != "remote" else "Open on server"
         else:
@@ -166,11 +201,14 @@ class Session(QObject):
 
     def _add_link(self, key: str, extra: list[str], control_socket: str = "") -> None:
         args = ["-F", str(self.config_path), *extra, sshconf.alias(self.connection)]
-        link = Link(args, self.connection.reconnect, control_socket, parent=self)
+        prepare = (lambda k=key: self._member_args(k)) if key.startswith(MEMBER) else None
+        link = Link(args, self.connection.reconnect, control_socket, parent=self, prepare=prepare)
         name = next((f.name or f.spec for f in self.connection.forwards if f.id == key), "")
+        if prepare:
+            name = f"Link {int(key[len(MEMBER):]) + 1}"
         link.log.connect(lambda message, level, n=name: self._log(f"{n}: {message}" if n else message, level))
         link.changed.connect(lambda k=key: self._link_changed(k))
-        link.dropped.connect(lambda reason: self._dropped(reason))
+        link.dropped.connect(lambda reason, k=key: self._dropped(reason, k))
         self.links[key] = link
         link.start()
 
@@ -180,15 +218,19 @@ class Session(QObject):
             link.stop()
             link.deleteLater()
 
-    def _dropped(self, reason: str) -> None:
+    def _dropped(self, reason: str, key: str) -> None:
         self.drops += 1
+        if key.startswith(MEMBER) and any(l.state == UP for k, l in self._members().items() if k != key):
+            return  # the other links carry on, so there is nothing to announce
         self.dropped.emit(self.connection.id, reason or "The connection was lost")
 
     def _link_changed(self, key: str) -> None:
         link = self.links.get(key)
         if link is None:
             return
-        if self.multiplex:
+        if self.balanced:
+            self._retarget()
+        elif self.multiplex:
             if link.state == UP:
                 self._failed.clear()
                 self._reconcile()
@@ -229,8 +271,60 @@ class Session(QObject):
                 del self._failed[forward.id]
                 freed.append(forward)
         if freed:
-            self._reconcile() if self.multiplex else self._sync_links()
+            if self.balanced:
+                self._sync_balanced()
+            elif self.multiplex:
+                self._reconcile()
+            else:
+                self._sync_links()
             self.changed.emit()
+
+    # ---------- balanced: several processes that each carry every local forward
+
+    def _members(self) -> dict[str, Link]:
+        return {k: l for k, l in self.links.items() if k.startswith(MEMBER)}
+
+    def _member_args(self, key: str) -> list[str]:
+        """Each link listens on ports of its own; the balancers connect to those."""
+        chosen, args = {}, ["-o", "ExitOnForwardFailure=yes"]
+        for forward in self.connection.forwards:
+            if forward.id in self.balancers:
+                chosen[forward.id] = port = ports.free_port()
+                args += [forward.flag, replace(forward, listen_host="127.0.0.1", listen_port=port).spec]
+        self._member_ports[key] = chosen
+        return args
+
+    def _sync_balanced(self) -> None:
+        added = False
+        for forward in self.connection.forwards:
+            if not forward.enabled or not forward.listens_here or forward.id in self.balancers \
+                    or forward.id in self._failed or self._blocked(forward):
+                continue
+            try:
+                self.balancers[forward.id] = Balancer(forward.listen_host, forward.listen_port)
+                added = True
+            except OSError as error:
+                self._failed[forward.id] = (BUSY, "Port in use")
+                self._log(f"{forward.name or forward.spec}: {error}", "error")
+        # Remote forwards are opened on the server, once, each by its own process.
+        for forward in self.connection.forwards:
+            if forward.enabled and forward.kind == REMOTE and forward.id not in self.links:
+                self._add_link(forward.id, ["-N", "-o", "ExitOnForwardFailure=yes", forward.flag, forward.spec])
+        for number in range(self.connection.links):
+            key = f"{MEMBER}{number}"
+            if key not in self.links:
+                self._add_link(key, ["-N"])
+            elif added:
+                self.links[key].restart()
+        self._retarget()
+
+    def _retarget(self) -> None:
+        """New connections go to healthy links, or to any that is up if none is."""
+        members = self._members()
+        usable = [k for k, l in members.items() if l.healthy] or [k for k, l in members.items() if l.state == UP]
+        for forward_id, balancer in self.balancers.items():
+            balancer.set_targets((k, self._member_ports[k][forward_id]) for k in usable
+                                 if forward_id in self._member_ports.get(k, {}))
 
     # ---------- one process per forward (Windows)
 
