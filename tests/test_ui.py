@@ -2,7 +2,7 @@
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDir, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from conftest import free_port
@@ -101,8 +101,9 @@ def test_browse_buttons_fill_the_path_fields(window, tmp_path, monkeypatch):
 
 
 def test_choosing_a_program_keeps_the_arguments():
-    assert with_program("", "/usr/bin/ncat") == "/usr/bin/ncat %h %p"
-    assert with_program("ncat --proxy x:1 %h %p", "/usr/bin/ncat") == "/usr/bin/ncat --proxy x:1 %h %p"
+    native = QDir.toNativeSeparators("/usr/bin/ncat")  # backslashes on Windows
+    assert with_program("", "/usr/bin/ncat") == f"{native} %h %p"
+    assert with_program("ncat --proxy x:1 %h %p", "/usr/bin/ncat") == f"{native} --proxy x:1 %h %p"
     assert with_program('"/old dir/p" -W %h', "/new dir/p").endswith(" -W %h")
 
 

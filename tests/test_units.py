@@ -1,5 +1,8 @@
 import json
+import os
 import socket
+import subprocess
+import sys
 
 import pytest
 
@@ -59,6 +62,10 @@ def test_config_includes_jump_chain_and_detects_loops():
 
 
 def test_import(tmp_path):
+    if sys.platform == "win32":
+        # Windows' ssh refuses config files with the temp folder's inherited permissions.
+        subprocess.run(["icacls", str(tmp_path), "/inheritance:r", "/grant:r",
+                        f"{os.environ['USERNAME']}:(OI)(CI)F"], check=True, capture_output=True)
     (tmp_path / "extra").write_text("Host inner\n  HostName 10.0.0.2\n  ProxyJump gate\n")
     config = tmp_path / "config"
     config.write_text(
